@@ -124,7 +124,8 @@ input,select{font:inherit;color:var(--text)}
 .tgl input{opacity:0;width:0;height:0}
 .tgl span{position:absolute;inset:0;background:#c7c7cc;border-radius:16px;transition:.2s}
 .tgl span:before{content:"";position:absolute;width:27px;height:27px;left:2px;top:2px;background:#fff;border-radius:14px;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
-.tgl input:checked + span{background:#34c759}
+.tgl input:checked + span{background:#ff9500}
+.exw{display:flex;flex-direction:column;align-items:center;gap:2px;flex:none;font-size:10px;color:var(--sub);font-weight:600}
 .tgl input:checked + span:before{transform:translateX(20px)}
 .small{font-size:13px;color:var(--sub)}
 
@@ -170,7 +171,7 @@ input,select{font:inherit;color:var(--text)}
 <script>
 'use strict';
 /* ---------- storage ---------- */
-const APP_VERSION = '1.3 (순서 변경)';
+const APP_VERSION = '1.4';
 const KEY = 'cardTracker.v1';
 const COLORS = ['#007aff','#34c759','#ff9500','#ff2d55','#af52de','#5856d6','#00a6a6','#a2845e','#636366'];
 let state = load();
@@ -223,7 +224,7 @@ function recurringIn(card, p){
   const months = [[p.start.getFullYear(), p.start.getMonth()]];
   if (p.end.getMonth() !== p.start.getMonth() || p.end.getFullYear() !== p.start.getFullYear()) months.push([p.end.getFullYear(), p.end.getMonth()]);
   for (const r of card.recurring){
-    if (!r.active || !r.amount) continue;
+    if (!r.amount) continue;
     for (const [y,m] of months){
       const d = mkDate(y, m, r.day);
       if (d >= p.start && d <= p.end) out.push({...r, date:d, paid:d <= t});
@@ -236,6 +237,7 @@ const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 
 function migrate(){
   for (const c of state.cards){
     if (!Array.isArray(c.history)) c.history = [];
+    for (const r of c.recurring){ if ('active' in r){ if (r.excluded === undefined) r.excluded = !r.active; delete r.active; } }
     const own = state.txns.filter(t => t.cardId === c.id).map(t => t.date).sort();
     if (!c.since) c.since = ymd(periodOf(c, own.length ? parseD(own[0]) : today()).start);
     // a transaction dated before the first tracked period (no records yet) → start tracking earlier
@@ -250,7 +252,7 @@ function closePeriods(card){
     const p = periodOf(card, cursor);
     const start = cursor > p.start ? cursor : p.start;
     const end = p.end < cur.start ? p.end : addDays(cur.start, -1);
-    const rec = recurringIn(card, {start, end}).map(r => ({name:r.name, amount:r.amount, date:ymd(r.date)}));
+    const rec = recurringIn(card, {start, end}).map(r => ({name:r.name, amount:r.amount, date:ymd(r.date), excluded:!!r.excluded}));
     card.history.push({start:ymd(start), end:ymd(end), recurring:rec,
       tiers:card.tiers.filter(t => t.amount > 0).map(t => ({amount:t.amount, label:t.label || ''}))});
     cursor = addDays(end, 1);
@@ -275,7 +277,7 @@ function summary(card, p, arch){
   const used = txns.filter(x => !x.excluded).reduce((a,x) => a + x.amount, 0);
   const excluded = txns.filter(x => x.excluded).reduce((a,x) => a + x.amount, 0);
   const rec = arch ? arch.recurring.map(r => ({...r, date:parseD(r.date), paid:true})) : recurringIn(card, p);
-  const recTotal = rec.reduce((a,r) => a + r.amount, 0);
+  const recTotal = rec.filter(r => !r.excluded).reduce((a,r) => a + r.amount, 0);
   const secured = Math.max(0, used) + recTotal;
   const tiers = [...(arch ? arch.tiers : card.tiers)].filter(t => t.amount > 0).sort((a,b) => a.amount - b.amount)
     .map(t => ({...t, remaining:Math.max(0, t.amount - secured)}));
@@ -327,7 +329,9 @@ function tileHTML(card, p, sm, tappable, arch){
       : `${shortWon(t.amount)} 구간까지 ${won(t.remaining)}`).join(' · ')}</div>` : '';
   const ticks = tiers.map((t,i) => `<div class="tick${i===tiers.length-1 && t.amount/scale > .85 ? ' last':''}" style="left:calc(${t.amount/scale*100}% - 1px)"><span>${shortWon(t.amount)}</span></div>`).join('');
   const stripe = `repeating-linear-gradient(-45deg, ${hexA(color,.75)} 0 4px, ${hexA(color,.35)} 4px 8px)`;
-  const recRows = rec.map(r => `<div class="lrow sub"><span class="lb">${esc(r.name)} · ${md(r.date)} · ${r.paid ? '<span class="paid">결제됨 ✓</span>' : '예정'}</span><span class="v">${won(r.amount)}</span></div>`).join('');
+  const recRows = rec.map(r => r.excluded
+    ? `<div class="lrow sub" style="opacity:.75"><span class="lb">${esc(r.name)} · ${md(r.date)} · ${r.paid ? '결제됨' : '결제 예정'} · <span class="ng" style="font-weight:600">실적 미반영</span></span><span class="v" style="text-decoration:line-through">${won(r.amount)}</span></div>`
+    : `<div class="lrow sub"><span class="lb">${esc(r.name)} · ${md(r.date)} · ${r.paid ? '<span class="paid">결제됨 ✓</span>' : '예정'}</span><span class="v">${won(r.amount)}</span></div>`).join('');
   const pct = top ? Math.min(100, Math.floor(secured / top * 100)) : 0;
   const t = today();
   let footR;
@@ -432,7 +436,7 @@ function detailHTML(){
     <p class="note">정기결제는 자동으로 반영되니 따로 입력하지 마세요. 내역을 누르면 수정·삭제할 수 있어요.</p>
     <div class="sec">현재 등록된 정기결제 (${card.recurring.length}건)</div>
     <div class="list">${card.recurring.length ? card.recurring.map(r => `
-      <div class="li"><span class="d">${r.day > 31 ? '말일' : r.day + '일'}</span><span class="m">${esc(r.name)}${r.active ? '' : '<span class="badge">꺼짐</span>'}</span><span class="a">${won(r.amount)}</span></div>`).join('')
+      <div class="li"><span class="d">${r.day > 31 ? '말일' : r.day + '일'}</span><span class="m">${esc(r.name)}${r.excluded ? '<span class="badge">실적 제외</span>' : ''}</span><span class="a">${won(r.amount)}</span></div>`).join('')
       : '<div class="li empty-li">등록된 정기결제가 없어요</div>'}</div>
     <button class="btn block" data-act="edit-card" data-id="${card.id}">정기결제 · 실적 설정 변경</button>
   </div>`;
@@ -477,10 +481,10 @@ function editHTML(){
         <div class="rowx">
           <input class="in money r-amt" inputmode="numeric" value="${r.amount ? fmt(r.amount) : ''}" placeholder="금액">
           <select class="in r-day" style="flex:0 0 82px">${dayOpts(r.day, true)}</select>
-          <label class="tgl" title="켜기/끄기"><input type="checkbox" class="r-on"${r.active ? ' checked' : ''}><span></span></label>
+          <label class="exw"><span>실적 제외</span><span class="tgl"><input type="checkbox" class="r-ex"${r.excluded ? ' checked' : ''}><span></span></span></label>
         </div></div>`).join('')}
       <button class="add" data-act="add-rec">＋ 정기결제 추가</button>
-      <div class="hint">결제일이 지나지 않아도 실적에 미리 포함돼요. 잠시 빼고 싶으면 스위치를 끄세요.</div>
+      <div class="hint">결제일이 지나지 않아도 실적에 미리 포함돼요.<br>이 카드로 결제되지만 카드사 실적에 들어가지 않는 항목(예: 세금, 관리비 등 실적 제외 업종)은 <b>실적 제외</b>를 켜세요. 목록에는 보이지만 실적 계산에서는 빠져요.</div>
     </div></div>
     <button class="btn primary block" data-act="save-card" style="margin-top:20px">저장</button>
     ${d.id ? `<button class="btn danger block" data-act="del-card">카드 삭제</button>` : ''}
@@ -493,8 +497,8 @@ function collectForm(){
   d.tiers = tAmts.map((el,i) => ({amount:num(el.value), label:tLbls[i].value.trim()}));
   if ($('#e-day')) d.period.startDay = +$('#e-day').value;
   const n = [...document.querySelectorAll('.r-name')], a = [...document.querySelectorAll('.r-amt')],
-        dd = [...document.querySelectorAll('.r-day')], on = [...document.querySelectorAll('.r-on')];
-  d.recurring = n.map((el,i) => ({id:d.recurring[i]?.id || uid(), name:el.value.trim(), amount:num(a[i].value), day:+dd[i].value, active:on[i].checked}));
+        dd = [...document.querySelectorAll('.r-day')], ex = [...document.querySelectorAll('.r-ex')];
+  d.recurring = n.map((el,i) => ({id:d.recurring[i]?.id || uid(), name:el.value.trim(), amount:num(a[i].value), day:+dd[i].value, excluded:ex[i].checked}));
 }
 
 function settingsHTML(){
@@ -663,7 +667,7 @@ document.addEventListener('click', e => {
     case 'add-tier': collectForm(); draft.tiers.push({amount:0, label:''}); render(); break;
     case 'del-tier': collectForm(); draft.tiers.splice(+el.dataset.i, 1); render(); break;
     case 'ptype': collectForm(); draft.period.type = el.dataset.t; if (el.dataset.t === 'custom' && draft.period.startDay === 1) draft.period.startDay = 15; render(); break;
-    case 'add-rec': collectForm(); draft.recurring.push({id:uid(), name:'', amount:0, day:1, active:true}); render();
+    case 'add-rec': collectForm(); draft.recurring.push({id:uid(), name:'', amount:0, day:1, excluded:false}); render();
       { const ns = document.querySelectorAll('.r-name'); ns[ns.length-1].focus(); } break;
     case 'del-rec': collectForm(); draft.recurring.splice(+el.dataset.i, 1); render(); break;
     case 'save-card': {
