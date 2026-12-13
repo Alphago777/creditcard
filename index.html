@@ -66,6 +66,8 @@ input,select{font:inherit;color:var(--text)}
 .lrow.sub .v{font-weight:500}
 .paid{color:var(--ok)}
 .okc{color:var(--ok);font-weight:700}
+.mv{width:44px;height:36px;border-radius:10px;background:var(--fill);color:var(--accent);font-size:14px;flex:none}
+.mv:disabled{opacity:.3}
 .ng{color:var(--danger);font-weight:700}
 .lastp{display:flex;width:100%;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;padding:8px 10px;border-radius:10px;background:var(--fill);font-size:14px;text-align:left}
 .res{white-space:nowrap;text-align:right;font-size:14px}
@@ -293,6 +295,7 @@ function render(){
   if (view.name !== 'edit') closeAll();
   if (view.name === 'home') a.innerHTML = homeHTML();
   else if (view.name === 'records') a.innerHTML = recordsHTML();
+  else if (view.name === 'order') a.innerHTML = orderHTML();
   else if (view.name === 'detail') a.innerHTML = detailHTML();
   else if (view.name === 'edit') a.innerHTML = editHTML();
   else if (view.name === 'settings') a.innerHTML = settingsHTML();
@@ -361,12 +364,27 @@ function homeHTML(){
       <button class="btn primary" data-act="new-card">＋ 첫 카드 등록</button></div>`;
   } else {
     body = state.cards.map(c => { const p = periodAt(c, 0); return tileHTML(c, p, summary(c, p), true); }).join('')
-      + `<button class="btn block" data-act="new-card">＋ 카드 추가</button>
+      + `<div class="tact"><button class="btn" data-act="new-card">＋ 카드 추가</button>${state.cards.length > 1 ? '<button class="btn" data-act="order">↕ 순서 변경</button>' : ''}</div>
          <p class="note" style="text-align:center;margin-top:16px">정기결제는 결제일 전이라도 실적에 미리 포함해 계산합니다.<br>대부분의 카드는 이번 기간 실적이 다음 달 혜택을 결정해요.</p>`;
   }
   return `<div class="wrap"><div class="top"><h1>${title}</h1><div style="display:flex;gap:8px">
     <button class="iconbtn" data-act="records" aria-label="월별 실적 기록">📅</button>
     <button class="iconbtn" data-act="settings" aria-label="설정">⚙︎</button></div></div>${body}</div>`;
+}
+
+function orderHTML(){
+  const n = state.cards.length;
+  return `<div class="wrap">
+    <div class="top"><span style="min-width:56px"></span><h2>카드 순서 변경</h2><button class="navbtn right" data-act="home" style="font-weight:700">완료</button></div>
+    <div class="list">${state.cards.map((c, i) => `
+      <div class="li">
+        <span class="dot" style="width:12px;height:12px;border-radius:6px;background:${c.color};flex:none"></span>
+        <span class="m" style="font-weight:600">${esc(c.name)}</span>
+        <button class="mv" data-act="move" data-i="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="위로">▲</button>
+        <button class="mv" data-act="move" data-i="${i}" data-d="1" ${i === n-1 ? 'disabled' : ''} aria-label="아래로">▼</button>
+      </div>`).join('')}</div>
+    <p class="note">▲▼를 눌러 첫 화면에 보일 순서를 정하세요. 바로 저장돼요.</p>
+  </div>`;
 }
 
 function recordsHTML(){
@@ -609,6 +627,13 @@ document.addEventListener('click', e => {
     case 'settings': go({name:'settings'}); break;
     case 'detail': go({name:'detail', id, offset:+(el.dataset.off || 0)}); break;
     case 'records': go({name:'records'}); break;
+    case 'order': go({name:'order'}); break;
+    case 'move': {
+      const i = +el.dataset.i, j = i + +el.dataset.d;
+      if (j < 0 || j >= state.cards.length) break;
+      [state.cards[i], state.cards[j]] = [state.cards[j], state.cards[i]];
+      save(); render(); break;
+    }
     case 'per': view.offset = (view.offset || 0) + +el.dataset.d; render(); break;
     case 'add': openTxSheet(id); break;
     case 'edit-txn': openTxSheet(null, id); break;
