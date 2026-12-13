@@ -65,6 +65,12 @@ input,select{font:inherit;color:var(--text)}
 .lrow.sub{font-size:13px;color:var(--sub);padding:1px 0 1px 20px}
 .lrow.sub .v{font-weight:500}
 .paid{color:var(--ok)}
+.okc{color:var(--ok);font-weight:700}
+.ng{color:var(--danger);font-weight:700}
+.lastp{display:flex;width:100%;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;padding:8px 10px;border-radius:10px;background:var(--fill);font-size:14px;text-align:left}
+.res{white-space:nowrap;text-align:right;font-size:14px}
+.rec-li .m{white-space:normal}
+.rec-li .res{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:13px;color:var(--sub);display:flex;flex-wrap:wrap;gap:4px 12px}
 .tact{display:flex;gap:8px;margin-top:12px}
 .btn{flex:1;padding:12px;border-radius:12px;background:var(--fill);font-weight:600;font-size:15px;text-align:center}
@@ -222,22 +228,61 @@ function recurringIn(card, p){
   }
   return out.sort((a,b) => a.date - b.date);
 }
-function summary(card, p){
+/* ---------- period records (snapshot of recurring + tiers when a period ends) ---------- */
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+function migrate(){
+  for (const c of state.cards){
+    if (!Array.isArray(c.history)) c.history = [];
+    const own = state.txns.filter(t => t.cardId === c.id).map(t => t.date).sort();
+    if (!c.since) c.since = ymd(periodOf(c, own.length ? parseD(own[0]) : today()).start);
+    // a transaction dated before the first tracked period (no records yet) → start tracking earlier
+    if (!c.history.length && own.length && own[0] < c.since) c.since = ymd(periodOf(c, parseD(own[0])).start);
+  }
+}
+function closePeriods(card){
+  const cur = periodOf(card, today());
+  const last = card.history[card.history.length - 1];
+  let cursor = last ? addDays(parseD(last.end), 1) : parseD(card.since);
+  for (let guard = 0; cursor < cur.start && guard < 240; guard++){
+    const p = periodOf(card, cursor);
+    const start = cursor > p.start ? cursor : p.start;
+    const end = p.end < cur.start ? p.end : addDays(cur.start, -1);
+    const rec = recurringIn(card, {start, end}).map(r => ({name:r.name, amount:r.amount, date:ymd(r.date)}));
+    card.history.push({start:ymd(start), end:ymd(end), recurring:rec,
+      tiers:card.tiers.filter(t => t.amount > 0).map(t => ({amount:t.amount, label:t.label || ''}))});
+    cursor = addDays(end, 1);
+  }
+  // keep stored results in sync (a late entry for a closed period still counts)
+  for (const h of card.history){
+    const sm = summary(card, {start:parseD(h.start), end:parseD(h.end)}, h);
+    Object.assign(h, {used:sm.used, recTotal:sm.recTotal, secured:sm.secured, achieved:sm.achieved, top:sm.top});
+  }
+}
+function closeAll(){ migrate(); state.cards.forEach(closePeriods); save(); }
+function resultHTML(h){
+  if (!h.top) return '<span class="small">목표 없음</span>';
+  if (h.achieved == null) return `<span class="ng">✗ 미달성</span> <span class="small">${won(h.tiers[0] ? Math.min(...h.tiers.map(t => t.amount)) - h.secured : 0)} 부족</span>`;
+  return `<span class="okc">✓ ${shortWon(h.achieved)} 달성</span>` + (h.achieved < h.top ? ` <span class="small">(${shortWon(h.top)} 미달)</span>` : '');
+}
+
+function summary(card, p, arch){
   const s = ymd(p.start), e = ymd(p.end);
   const txns = state.txns.filter(x => x.cardId === card.id && x.date >= s && x.date <= e)
     .sort((a,b) => b.date.localeCompare(a.date) || b.created - a.created);
   const used = txns.filter(x => !x.excluded).reduce((a,x) => a + x.amount, 0);
   const excluded = txns.filter(x => x.excluded).reduce((a,x) => a + x.amount, 0);
-  const rec = recurringIn(card, p);
+  const rec = arch ? arch.recurring.map(r => ({...r, date:parseD(r.date), paid:true})) : recurringIn(card, p);
   const recTotal = rec.reduce((a,r) => a + r.amount, 0);
   const secured = Math.max(0, used) + recTotal;
-  const tiers = [...card.tiers].filter(t => t.amount > 0).sort((a,b) => a.amount - b.amount)
+  const tiers = [...(arch ? arch.tiers : card.tiers)].filter(t => t.amount > 0).sort((a,b) => a.amount - b.amount)
     .map(t => ({...t, remaining:Math.max(0, t.amount - secured)}));
   const next = tiers.find(t => t.remaining > 0) || null;
   const top = tiers.length ? tiers[tiers.length-1].amount : 0;
+  const reached = tiers.filter(t => t.remaining === 0);
+  const achieved = reached.length ? reached[reached.length-1].amount : null;
   const t = today();
   const daysLeft = t > p.end ? 0 : t < p.start ? daysBetween(p.start, p.end) + 1 : daysBetween(t, p.end) + 1;
-  return {txns, used, excluded, rec, recTotal, secured, tiers, next, top, daysLeft};
+  return {txns, used, excluded, rec, recTotal, secured, tiers, next, top, achieved, daysLeft};
 }
 
 /* ---------- views ---------- */
@@ -245,20 +290,29 @@ let view = {name:'home'};
 function go(v){ view = v; render(); window.scrollTo(0,0); }
 function render(){
   const a = $('#app');
+  if (view.name !== 'edit') closeAll();
   if (view.name === 'home') a.innerHTML = homeHTML();
+  else if (view.name === 'records') a.innerHTML = recordsHTML();
   else if (view.name === 'detail') a.innerHTML = detailHTML();
   else if (view.name === 'edit') a.innerHTML = editHTML();
   else if (view.name === 'settings') a.innerHTML = settingsHTML();
 }
 
-function tileHTML(card, p, sm, tappable){
+function lastLineHTML(card){
+  const h = card.history[card.history.length - 1];
+  if (!h) return '';
+  return `<button class="lastp" data-act="detail" data-id="${card.id}" data-off="-1">
+    <span class="small">지난 기간 ${md(parseD(h.start))}~${md(parseD(h.end))}</span><span class="res">${resultHTML(h)} ›</span></button>`;
+}
+function tileHTML(card, p, sm, tappable, arch){
   const color = card.color;
   const {used, recTotal, secured, tiers, next, top, daysLeft, rec, excluded} = sm;
   const scale = Math.max(top, secured, 1);
   const usedW = Math.max(0, used) / scale * 100, recW = recTotal / scale * 100;
   const remain = next ? next.remaining : 0;
   let big;
-  if (!tiers.length) big = `<div class="big">실적 목표를 설정하세요</div>`;
+  if (arch) big = `<div class="big" style="font-size:20px">${resultHTML(arch)}</div>`;
+  else if (!tiers.length) big = `<div class="big">실적 목표를 설정하세요</div>`;
   else if (!next) big = `<div class="big done">🎉 실적 달성 완료</div>`;
   else {
     const lbl = tiers.length > 1 && tiers[0] !== next ? `다음 구간(${shortWon(next.amount)})까지` : '실적까지';
@@ -279,6 +333,7 @@ function tileHTML(card, p, sm, tappable){
   return `
   <div class="tile${tappable ? ' tap' : ''}" ${tappable ? `data-act="add" data-id="${card.id}"` : ''}>
     <div class="thead"><span class="dot" style="background:${color}"></span><span class="nm">${esc(card.name)}</span><span class="per">${md(p.start)} ~ ${md(p.end)}</span></div>
+    ${tappable ? lastLineHTML(card) : ''}
     ${big}${tierLine}
     <div class="bar">
       <div class="clip">
@@ -291,7 +346,7 @@ function tileHTML(card, p, sm, tappable){
       ${excluded ? `<div class="lrow sub"><span class="lb">실적 제외 사용 (별도)</span><span class="v">${won(excluded)}</span></div>` : ''}
       <div class="lrow"><span class="sw" style="background:${stripe}"></span><span class="lb">정기결제</span><span class="v">${won(recTotal)}</span></div>
       ${recRows}
-      <div class="lrow"><span class="sw" style="background:var(--fill);border:1px solid var(--line)"></span><span class="lb">남은 금액</span><span class="v">${won(remain)}</span></div>
+      <div class="lrow"><span class="sw" style="background:var(--fill);border:1px solid var(--line)"></span><span class="lb">${arch ? '부족했던 금액' : '남은 금액'}</span><span class="v">${won(remain)}</span></div>
     </div>
     <div class="foot"><span>확보 ${fmt(secured)} / ${fmt(top)} (${pct}%)</span><span>${footR}</span></div>
     ${tappable ? `<div class="tact"><button class="btn primary" data-act="add" data-id="${card.id}">＋ 사용 입력</button><button class="btn" data-act="detail" data-id="${card.id}">내역 · 설정</button></div>` : ''}
@@ -309,14 +364,39 @@ function homeHTML(){
       + `<button class="btn block" data-act="new-card">＋ 카드 추가</button>
          <p class="note" style="text-align:center;margin-top:16px">정기결제는 결제일 전이라도 실적에 미리 포함해 계산합니다.<br>대부분의 카드는 이번 기간 실적이 다음 달 혜택을 결정해요.</p>`;
   }
-  return `<div class="wrap"><div class="top"><h1>${title}</h1><button class="iconbtn" data-act="settings" aria-label="설정">⚙︎</button></div>${body}</div>`;
+  return `<div class="wrap"><div class="top"><h1>${title}</h1><div style="display:flex;gap:8px">
+    <button class="iconbtn" data-act="records" aria-label="월별 실적 기록">📅</button>
+    <button class="iconbtn" data-act="settings" aria-label="설정">⚙︎</button></div></div>${body}</div>`;
+}
+
+function recordsHTML(){
+  const sections = state.cards.map(c => {
+    const rows = [...c.history].reverse().map((h, i) => {
+      const s = parseD(h.start), e = parseD(h.end);
+      return `<div class="li rec-li" data-act="detail" data-id="${c.id}" data-off="${-(i+1)}" style="cursor:pointer">
+        <span class="m"><b>${s.getFullYear()}. ${md(s)} ~ ${md(e)}</b><br><span class="small">확보 ${fmt(h.secured)} / 목표 ${fmt(h.top)}</span></span>
+        <span class="res">${resultHTML(h)}</span></div>`;
+    }).join('');
+    const okCount = c.history.filter(h => h.achieved != null).length;
+    return `<div class="sec" style="display:flex;align-items:center;gap:6px;text-transform:none">
+        <span class="dot" style="width:10px;height:10px;border-radius:5px;background:${c.color};display:inline-block"></span>
+        <b style="color:var(--text);font-size:15px">${esc(c.name)}</b>${c.history.length ? `<span>· ${c.history.length}개 기간 중 ${okCount}번 달성</span>` : ''}</div>
+      <div class="list">${rows || '<div class="li empty-li">첫 기간이 끝나면 여기에 기록돼요</div>'}</div>`;
+  }).join('');
+  return `<div class="wrap">
+    <div class="top"><button class="navbtn" data-act="home">‹ 홈</button><h2>월별 실적 기록</h2><span style="min-width:56px"></span></div>
+    ${sections || '<div class="empty">등록된 카드가 없어요</div>'}
+    <p class="note">각 기간이 끝나는 순간의 정기결제 목록과 실적 목표가 기록돼요. 나중에 정기결제를 바꿔도 지난 기록은 바뀌지 않아요. 지난 기간 날짜로 사용 내역을 늦게 입력하면 그 기간 결과에 반영돼요.</p>
+  </div>`;
 }
 
 function detailHTML(){
   const card = state.cards.find(c => c.id === view.id);
   if (!card){ view = {name:'home'}; return homeHTML(); }
-  const off = view.offset || 0;
-  const p = periodAt(card, off), sm = summary(card, p);
+  const off = view.offset = Math.min(0, Math.max(view.offset || 0, -card.history.length));
+  const arch = off < 0 ? card.history[card.history.length + off] : null;
+  const p = arch ? {start:parseD(arch.start), end:parseD(arch.end)} : periodAt(card, 0);
+  const sm = summary(card, p, arch);
   const rows = sm.txns.length ? sm.txns.map(x => `
     <div class="li" data-act="edit-txn" data-id="${x.id}" style="cursor:pointer">
       <span class="d">${md(parseD(x.date))}</span>
@@ -325,15 +405,15 @@ function detailHTML(){
     </div>`).join('') : `<div class="li empty-li">이 기간에 입력한 사용 내역이 없어요</div>`;
   return `<div class="wrap">
     <div class="top"><button class="navbtn" data-act="home">‹ 홈</button><h2>${esc(card.name)}</h2><button class="navbtn right" data-act="edit-card" data-id="${card.id}">편집</button></div>
-    <div class="pnav"><button data-act="per" data-d="-1" aria-label="이전 기간">‹</button><b>${p.start.getFullYear()}. ${md(p.start)} ~ ${md(p.end)}${off === 0 ? ' (이번 기간)' : ''}</b><button data-act="per" data-d="1" ${off >= 0 ? 'disabled' : ''} aria-label="다음 기간">›</button></div>
-    ${tileHTML(card, p, sm, false)}
+    <div class="pnav"><button data-act="per" data-d="-1" ${off <= -card.history.length ? 'disabled' : ''} aria-label="이전 기간">‹</button><b>${p.start.getFullYear()}. ${md(p.start)} ~ ${md(p.end)}${off === 0 ? ' (이번 기간)' : ' (마감)'}</b><button data-act="per" data-d="1" ${off >= 0 ? 'disabled' : ''} aria-label="다음 기간">›</button></div>
+    ${tileHTML(card, p, sm, false, arch)}
     <button class="btn primary block" data-act="add" data-id="${card.id}">＋ 사용 입력</button>
     <div class="sec">사용 내역</div>
     <div class="list">${rows}</div>
     <p class="note">정기결제는 자동으로 반영되니 따로 입력하지 마세요. 내역을 누르면 수정·삭제할 수 있어요.</p>
-    <div class="sec">정기결제 (${card.recurring.length}건)</div>
+    <div class="sec">현재 등록된 정기결제 (${card.recurring.length}건)</div>
     <div class="list">${card.recurring.length ? card.recurring.map(r => `
-      <div class="li"><span class="d">${r.day}일</span><span class="m">${esc(r.name)}${r.active ? '' : '<span class="badge">꺼짐</span>'}</span><span class="a">${won(r.amount)}</span></div>`).join('')
+      <div class="li"><span class="d">${r.day > 31 ? '말일' : r.day + '일'}</span><span class="m">${esc(r.name)}${r.active ? '' : '<span class="badge">꺼짐</span>'}</span><span class="a">${won(r.amount)}</span></div>`).join('')
       : '<div class="li empty-li">등록된 정기결제가 없어요</div>'}</div>
     <button class="btn block" data-act="edit-card" data-id="${card.id}">정기결제 · 실적 설정 변경</button>
   </div>`;
@@ -347,7 +427,8 @@ function newCardDraft(){
 }
 function editHTML(){
   const d = draft;
-  const dayOpts = sel => Array.from({length:31}, (_,i) => `<option value="${i+1}"${sel === i+1 ? ' selected' : ''}>${i+1}일</option>`).join('');
+  // 32 = 말일: 매달 마지막 날 (2월 28/29일, 4월 30일 …)
+  const dayOpts = (sel, withLast) => Array.from({length:withLast ? 32 : 31}, (_,i) => `<option value="${i+1}"${sel === i+1 ? ' selected' : ''}>${i === 31 ? '말일' : (i+1) + '일'}</option>`).join('');
   return `<div class="wrap">
     <div class="top"><button class="navbtn" data-act="cancel-edit">취소</button><h2>${d.id ? '카드 편집' : '새 카드'}</h2><button class="navbtn right" data-act="save-card" style="font-weight:700">저장</button></div>
     <div class="sec">기본 정보</div>
@@ -376,7 +457,7 @@ function editHTML(){
         <div class="rowx"><input class="in r-name" value="${esc(r.name)}" placeholder="항목 (예: 통신비)"><button class="x" data-act="del-rec" data-i="${i}" aria-label="정기결제 삭제">✕</button></div>
         <div class="rowx">
           <input class="in money r-amt" inputmode="numeric" value="${r.amount ? fmt(r.amount) : ''}" placeholder="금액">
-          <select class="in r-day" style="flex:0 0 82px">${dayOpts(r.day)}</select>
+          <select class="in r-day" style="flex:0 0 82px">${dayOpts(r.day, true)}</select>
           <label class="tgl" title="켜기/끄기"><input type="checkbox" class="r-on"${r.active ? ' checked' : ''}><span></span></label>
         </div></div>`).join('')}
       <button class="add" data-act="add-rec">＋ 정기결제 추가</button>
@@ -449,14 +530,17 @@ function updateTx(){
   const card = state.cards.find(c => c.id === tx.cardId);
   let msg = '';
   if (card && amt && !tx.excluded){
-    const p = periodOf(card, parseD($('#tx-date').value || ymd(today())));
-    const sm = summary(card, p);
+    const dstr = $('#tx-date').value || ymd(today());
+    const arch = (card.history || []).find(h => h.start <= dstr && dstr <= h.end);
+    const p = arch ? {start:parseD(arch.start), end:parseD(arch.end)} : periodOf(card, parseD(dstr));
+    const sm = summary(card, p, arch);
     let base = sm.used;
     const old = tx.editId && state.txns.find(t => t.id === tx.editId);
     if (old && !old.excluded && sm.txns.includes(old)) base -= old.amount;
     const secured = Math.max(0, base + (tx.refund ? -amt : amt)) + sm.recTotal;
     const next = sm.tiers.find(t => t.amount > secured);
     msg = !sm.tiers.length ? '' : next ? `저장하면 ${shortWon(next.amount)}까지 ${won(next.amount - secured)} 남아요` : '저장하면 실적 달성 🎉';
+    if (arch && msg) msg = `지난 기간(${md(p.start)}~${md(p.end)})에 반영 · ` + msg.replace('남아요', '부족해요');
   } else if (tx.excluded && amt) msg = '실적에 포함되지 않는 결제로 기록돼요';
   $('#tx-after').textContent = msg;
 }
@@ -523,7 +607,8 @@ document.addEventListener('click', e => {
   switch (act){
     case 'home': go({name:'home'}); break;
     case 'settings': go({name:'settings'}); break;
-    case 'detail': go({name:'detail', id, offset:0}); break;
+    case 'detail': go({name:'detail', id, offset:+(el.dataset.off || 0)}); break;
+    case 'records': go({name:'records'}); break;
     case 'per': view.offset = (view.offset || 0) + +el.dataset.d; render(); break;
     case 'add': openTxSheet(id); break;
     case 'edit-txn': openTxSheet(null, id); break;
@@ -562,8 +647,15 @@ document.addEventListener('click', e => {
       d.tiers = d.tiers.filter(t => t.amount > 0).sort((a,b) => a.amount - b.amount);
       if (!d.tiers.length){ toast('실적 목표 금액을 하나 이상 입력하세요'); return; }
       d.recurring = d.recurring.filter(r => r.name || r.amount).map(r => ({...r, name:r.name || '정기결제'}));
-      if (d.id){ const i = state.cards.findIndex(c => c.id === d.id); state.cards[i] = d; }
-      else { d.id = uid(); state.cards.push(d); }
+      closeAll(); // record any just-ended period with the OLD recurring list before changing it
+      if (d.id){
+        const i = state.cards.findIndex(c => c.id === d.id);
+        d.history = state.cards[i].history; d.since = state.cards[i].since;
+        state.cards[i] = d;
+      } else {
+        d.id = uid(); d.history = []; d.since = ymd(periodOf(d, today()).start);
+        state.cards.push(d);
+      }
       save(); toast('저장했어요');
       go(view.back && view.back.name === 'detail' ? {name:'detail', id:d.id, offset:0} : {name:'home'});
       break;
