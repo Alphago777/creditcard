@@ -435,7 +435,7 @@ function detailHTML(){
     <div class="list">${rows}</div>
     <p class="note">정기결제는 자동으로 반영되니 따로 입력하지 마세요. 내역을 누르면 수정·삭제할 수 있어요.</p>
     <div class="sec">현재 등록된 정기결제 (${card.recurring.length}건)</div>
-    <div class="list">${card.recurring.length ? card.recurring.map(r => `
+    <div class="list">${card.recurring.length ? [...card.recurring].sort((a,b) => a.day - b.day).map(r => `
       <div class="li"><span class="d">${r.day > 31 ? '말일' : r.day + '일'}</span><span class="m">${esc(r.name)}${r.excluded ? '<span class="badge">실적 제외</span>' : ''}</span><span class="a">${won(r.amount)}</span></div>`).join('')
       : '<div class="li empty-li">등록된 정기결제가 없어요</div>'}</div>
     <button class="btn block" data-act="edit-card" data-id="${card.id}">정기결제 · 실적 설정 변경</button>
@@ -676,7 +676,7 @@ document.addEventListener('click', e => {
       if (!d.name){ toast('카드 이름을 입력하세요'); $('#e-name').focus(); return; }
       d.tiers = d.tiers.filter(t => t.amount > 0).sort((a,b) => a.amount - b.amount);
       if (!d.tiers.length){ toast('실적 목표 금액을 하나 이상 입력하세요'); return; }
-      d.recurring = d.recurring.filter(r => r.name || r.amount).map(r => ({...r, name:r.name || '정기결제'}));
+      d.recurring = d.recurring.filter(r => r.name || r.amount).map(r => ({...r, name:r.name || '정기결제'})).sort((a,b) => a.day - b.day);
       closeAll(); // record any just-ended period with the OLD recurring list before changing it
       if (d.id){
         const i = state.cards.findIndex(c => c.id === d.id);
