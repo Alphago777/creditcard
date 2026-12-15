@@ -1,5 +1,5 @@
 // 네트워크 우선, 오프라인이면 캐시 사용. 새 버전을 올리면 다음 실행 때 자동 반영됩니다.
-const CACHE = 'card-tracker-v7';
+const CACHE = 'card-tracker-v8';
 const FILES = ['./', './index.html', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
