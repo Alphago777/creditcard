@@ -47,6 +47,10 @@ input,select{font:inherit;color:var(--text)}
 .thead .per{font-weight:500;color:var(--sub);font-size:13px}
 .big{font-size:17px;margin:12px 0 2px;font-weight:600}
 .big strong{font-size:28px;font-weight:800;letter-spacing:-.5px}
+.nextt{font-size:15px;font-weight:600;margin-top:2px}
+.nextt strong{font-size:19px;font-weight:800}
+.tick.hit{opacity:1}
+.tick.hit span{color:var(--ok);font-weight:700}
 .big.done{color:var(--ok);font-size:22px;font-weight:800}
 .tiers{color:var(--sub);font-size:13px;margin-top:2px}
 .tiers .ok{color:var(--ok);font-weight:600}
@@ -180,7 +184,7 @@ input,select{font:inherit;color:var(--text)}
 <script>
 'use strict';
 /* ---------- storage ---------- */
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 const KEY = 'cardTracker.v1';
 const COLORS = ['#007aff','#34c759','#ff9500','#ff2d55','#af52de','#5856d6','#00a6a6','#a2845e','#636366'];
 let state = load();
@@ -363,25 +367,30 @@ async function setDraftImage(src, quarterTurn){
 
 function tileHTML(card, p, sm, tappable, arch){
   const color = card.color;
-  const {noGoal, used, recTotal, secured, tiers, next, top, daysLeft, rec, excluded} = sm;
+  const {noGoal, used, recTotal, secured, tiers, next, top, daysLeft, rec, excluded, achieved} = sm;
+  const multi = tiers.length > 1, partial = multi && !arch && achieved != null && !!next;
   const scale = Math.max(top, secured, 1);
   const usedW = Math.max(0, used) / scale * 100, recW = recTotal / scale * 100;
   const remain = next ? next.remaining : 0;
   let big;
   if (arch) big = `<div class="big" style="font-size:20px">${resultHTML(arch)}</div>`;
   else if (noGoal) big = `<div class="small" style="margin-top:${hasImg(card) ? 6 : 12}px">이번 기간 지출</div><div class="big" style="margin-top:0"><strong>${won(secured)}</strong></div>`;
-  else if (!next) big = `<div class="big done">🎉 실적 달성 완료</div>`;
+  else if (!next) big = `<div class="big done">🎉 ${multi ? '모든 구간' : '실적'} 달성 완료</div>`;
+  else if (partial) big = `<div class="big done">🎉 ${shortWon(achieved)} 구간 달성</div><div class="nextt">다음 ${shortWon(next.amount)} 구간까지 <strong>${won(remain)}</strong> 더 쓰세요</div>`;
   else {
-    const lbl = tiers.length > 1 && tiers[0] !== next ? `다음 구간(${shortWon(next.amount)})까지` : '실적까지';
+    const lbl = multi ? `${shortWon(next.amount)} 구간까지` : '실적까지';
     big = hasImg(card)
       ? `<div class="small" style="margin-top:6px">${lbl}</div><div class="big"><strong>${won(remain)}</strong> 더 쓰세요</div>`
       : `<div class="big">${lbl} <strong>${won(remain)}</strong> 더 쓰세요</div>`;
   }
   const upcoming = rec.filter(r => !r.paid).reduce((a,r) => a + r.amount, 0);
-  const tierLine = noGoal ? (upcoming ? `<div class="tiers">결제 예정인 정기결제 ${won(upcoming)} 포함</div>` : '') : tiers.length > 1 ? `<div class="tiers">${tiers.map(t => t.remaining === 0
-      ? `<span class="ok">${shortWon(t.amount)} 달성 ✓</span>`
+  const tierLine = noGoal ? (upcoming ? `<div class="tiers">결제 예정인 정기결제 ${won(upcoming)} 포함</div>` : '') : '';
+  // the headline already covers reached tiers and the next one; list only what it does not say
+  const rest = !multi ? [] : arch || !next ? tiers : tiers.filter(t => t.remaining > 0 && t !== next);
+  const restLine = rest.length ? `<div class="tiers">${rest.map(t => t.remaining === 0
+      ? `<span class="ok">${shortWon(t.amount)} ✓</span>`
       : `${shortWon(t.amount)} 구간까지 ${won(t.remaining)}`).join(' · ')}</div>` : '';
-  const ticks = tiers.map((t,i) => `<div class="tick${i===tiers.length-1 && t.amount/scale > .85 ? ' last':''}" style="left:calc(${t.amount/scale*100}% - 1px)"><span>${shortWon(t.amount)}</span></div>`).join('');
+  const ticks = tiers.map((t,i) => `<div class="tick${i===tiers.length-1 && t.amount/scale > .85 ? ' last':''}${multi && t.remaining === 0 ? ' hit':''}" style="left:calc(${t.amount/scale*100}% - 1px)"><span>${shortWon(t.amount)}${multi && t.remaining === 0 ? ' ✓':''}</span></div>`).join('');
   const stripe = `repeating-linear-gradient(-45deg, ${hexA(color,.75)} 0 4px, ${hexA(color,.35)} 4px 8px)`;
   const recRows = rec.map(r => r.excluded
     ? `<div class="lrow sub" style="opacity:.75"><span class="lb">${esc(r.name)} · ${md(r.date)} · ${r.paid ? '결제됨' : '결제 예정'} · <span class="ng" style="font-weight:600">실적 미반영</span></span><span class="v" style="text-decoration:line-through">${won(r.amount)}</span></div>`
@@ -395,8 +404,8 @@ function tileHTML(card, p, sm, tappable, arch){
   const head = `<div class="thead"><span class="dot" style="background:${color}"></span><span class="nm">${esc(card.name)}</span><span class="per">${md(p.start)} ~ ${md(p.end)}</span></div>`;
   return `
   <div class="tile${tappable ? ' tap' : ''}" ${tappable ? `data-act="add" data-id="${card.id}"` : ''}>
-    ${hasImg(card) ? `<div class="ihead">${imgHTML(card, 76, 5)}<div class="itext">${head}${big}</div></div>${tappable ? lastLineHTML(card) : ''}${tierLine}`
-      : `${head}${tappable ? lastLineHTML(card) : ''}${big}${tierLine}`}
+    ${hasImg(card) ? `<div class="ihead">${imgHTML(card, 76, 5)}<div class="itext">${head}${big}</div></div>${tappable ? lastLineHTML(card) : ''}${tierLine}${restLine}`
+      : `${head}${tappable ? lastLineHTML(card) : ''}${big}${tierLine}${restLine}`}
     <div class="bar">
       <div class="clip">
         <div class="seg" style="width:${usedW}%;background:${color}"></div>
