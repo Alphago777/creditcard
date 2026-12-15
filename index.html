@@ -50,6 +50,8 @@ input,select{font:inherit;color:var(--text)}
 .nextt{font-size:15px;font-weight:600;margin-top:2px}
 .nextt strong{font-size:1.27em;font-weight:800}
 .fit{white-space:nowrap}
+.li .a.cxl{text-decoration:line-through;color:var(--sub);font-weight:400}
+.badge.cx{color:var(--danger)}
 .tick.hit{opacity:1}
 .tick.hit span{color:var(--ok);font-weight:700}
 .big.done{color:var(--ok);font-size:22px;font-weight:800}
@@ -185,7 +187,7 @@ input,select{font:inherit;color:var(--text)}
 <script>
 'use strict';
 /* ---------- storage ---------- */
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.9';
 const KEY = 'cardTracker.v1';
 const COLORS = ['#007aff','#34c759','#ff9500','#ff2d55','#af52de','#5856d6','#00a6a6','#a2845e','#636366'];
 let state = load();
@@ -293,8 +295,9 @@ function summary(card, p, arch){
     .sort((a,b) => b.date.localeCompare(a.date) || b.created - a.created);
   // no target (0원) = spending tracker only: every payment counts, '실적 제외' has no meaning
   const noGoal = !(arch ? arch.tiers : card.tiers).some(t => t.amount > 0);
-  const used = txns.filter(x => noGoal || !x.excluded).reduce((a,x) => a + x.amount, 0);
-  const excluded = txns.filter(x => !noGoal && x.excluded).reduce((a,x) => a + x.amount, 0);
+  // cancelled payments stay in the list but count as 0 (older refunds entered as negative amounts still subtract)
+  const used = txns.filter(x => !x.cancelled && (noGoal || !x.excluded)).reduce((a,x) => a + x.amount, 0);
+  const excluded = txns.filter(x => !x.cancelled && !noGoal && x.excluded).reduce((a,x) => a + x.amount, 0);
   const rec = (arch ? arch.recurring.map(r => ({...r, date:parseD(r.date), paid:true})) : recurringIn(card, p))
     .map(r => noGoal ? {...r, excluded:false} : r);
   const recTotal = rec.filter(r => !r.excluded).reduce((a,r) => a + r.amount, 0);
@@ -496,8 +499,8 @@ function detailHTML(){
   const rows = sm.txns.length ? sm.txns.map(x => `
     <div class="li" data-act="edit-txn" data-id="${x.id}" style="cursor:pointer">
       <span class="d">${md(parseD(x.date))}</span>
-      <span class="m">${esc(x.memo) || '<span class="small">메모 없음</span>'}${x.excluded && !sm.noGoal ? '<span class="badge">실적 제외</span>' : ''}</span>
-      <span class="a${x.amount < 0 ? ' neg' : ''}">${x.amount < 0 ? '−' : ''}${won(Math.abs(x.amount))}</span>
+      <span class="m">${esc(x.memo) || '<span class="small">메모 없음</span>'}${x.cancelled ? '<span class="badge cx">취소됨</span>' : ''}${x.excluded && !sm.noGoal ? '<span class="badge">실적 제외</span>' : ''}</span>
+      <span class="a${x.cancelled ? ' cxl' : x.amount < 0 ? ' neg' : ''}">${x.amount < 0 ? '−' : ''}${won(Math.abs(x.amount))}</span>
     </div>`).join('') : `<div class="li empty-li">이 기간에 입력한 사용 내역이 없어요</div>`;
   return `<div class="wrap">
     <div class="top"><button class="navbtn" data-act="home">‹ 홈</button><h2>${esc(card.name)}</h2><button class="navbtn right" data-act="edit-card" data-id="${card.id}">편집</button></div>
@@ -506,7 +509,7 @@ function detailHTML(){
     <button class="btn primary block" data-act="add" data-id="${card.id}">＋ 사용 입력</button>
     <div class="sec">사용 내역</div>
     <div class="list">${rows}</div>
-    <p class="note">정기결제는 자동으로 반영되니 따로 입력하지 마세요. 내역을 누르면 수정·삭제할 수 있어요.</p>
+    <p class="note">정기결제는 자동으로 반영되니 따로 입력하지 마세요. 내역을 누르면 수정·삭제하거나 결제 취소로 표시할 수 있어요.</p>
     <div class="sec">현재 등록된 정기결제 (${card.recurring.length}건)</div>
     <div class="list">${card.recurring.length ? [...card.recurring].sort((a,b) => a.day - b.day).map(r => `
       <div class="li"><span class="d">${r.day > 31 ? '말일' : r.day + '일'}</span><span class="m">${esc(r.name)}${r.excluded && card.tiers.length ? '<span class="badge">실적 제외</span>' : ''}</span><span class="a">${won(r.amount)}</span></div>`).join('')
@@ -602,16 +605,17 @@ let tx = null;
 function openTxSheet(cardId, txnId){
   if (txnId){
     const x = state.txns.find(t => t.id === txnId);
-    tx = {editId:x.id, cardId:x.cardId, digits:String(Math.abs(x.amount)), refund:x.amount < 0, excluded:!!x.excluded, date:x.date, memo:x.memo || ''};
+    tx = {editId:x.id, cardId:x.cardId, digits:String(Math.abs(x.amount)), neg:x.amount < 0, cancelled:!!x.cancelled, excluded:!!x.excluded, date:x.date, memo:x.memo || ''};
   } else {
-    tx = {editId:null, cardId, digits:'', refund:false, excluded:false, date:ymd(today()), memo:''};
+    tx = {editId:null, cardId, digits:'', neg:false, cancelled:false, excluded:false, date:ymd(today()), memo:''};
   }
   $('#sheet').innerHTML = `<div class="ov" data-act="close-sheet"></div><div class="sheet" role="dialog" aria-label="사용 입력">
     <div class="shead"><button class="navbtn" data-act="close-sheet">취소</button><b>${tx.editId ? '내역 수정' : '사용 입력'}</b><span style="min-width:56px"></span></div>
     <div class="chips" id="tx-chips"></div>
     <div class="amt" id="tx-amt"></div>
     <div class="after" id="tx-after"></div>
-    <div class="opts"><button class="opt red" id="o-refund" data-act="tog-refund">결제 취소 · 환불</button><button class="opt" id="o-excl" data-act="tog-excl">실적 제외 결제</button></div>
+    <div class="opts">${tx.editId ? '<button class="opt red" id="o-cancel" data-act="tog-cancel">결제 취소됨</button>' : ''}<button class="opt" id="o-excl" data-act="tog-excl">실적 제외 결제</button></div>
+    ${tx.editId ? '<div class="small" style="text-align:center">일부만 환불받았다면 금액을 남은 금액으로 고치세요</div>' : ''}
     <div class="row2"><input type="date" class="in" id="tx-date" value="${tx.date}"><input class="in" id="tx-memo" value="${esc(tx.memo)}" placeholder="메모 (선택)" autocomplete="off"></div>
     <div class="quick"><button data-act="q" data-v="10000">+1만</button><button data-act="q" data-v="50000">+5만</button><button data-act="q" data-v="100000">+10만</button><button data-act="q" data-v="0" style="color:var(--danger)">C</button></div>
     <div class="pad">${['1','2','3','4','5','6','7','8','9','00','0','⌫'].map(k => `<button data-act="k" data-k="${k}">${k}</button>`).join('')}</div>
@@ -624,9 +628,11 @@ function updateTx(){
   const amt = num(tx.digits);
   $('#tx-chips').innerHTML = state.cards.map(c => `<button class="chip${c.id === tx.cardId ? ' on' : ''}" data-act="chip" data-id="${c.id}">${markHTML(c, 32)}${esc(c.name)}</button>`).join('');
   const el = $('#tx-amt');
-  el.textContent = (tx.refund && amt ? '−' : '') + won(amt);
-  el.className = 'amt' + (amt === 0 ? ' zero' : tx.refund ? ' neg' : '');
-  $('#o-refund').classList.toggle('on', tx.refund);
+  const minus = tx.neg && !tx.cancelled; // only for refunds entered before v1.9
+  el.textContent = (minus && amt ? '−' : '') + won(amt);
+  el.className = 'amt' + (amt === 0 ? ' zero' : minus ? ' neg' : '');
+  el.style.textDecoration = tx.cancelled && amt ? 'line-through' : '';
+  if ($('#o-cancel')) $('#o-cancel').classList.toggle('on', tx.cancelled);
   $('#o-excl').classList.toggle('on', tx.excluded);
   // preview remaining after this entry
   const card = state.cards.find(c => c.id === tx.cardId);
@@ -642,13 +648,14 @@ function updateTx(){
   if (sm && amt && (noGoal || !tx.excluded)){
     let base = sm.used;
     const old = tx.editId && state.txns.find(t => t.id === tx.editId);
-    if (old && (noGoal || !old.excluded) && sm.txns.includes(old)) base -= old.amount;
-    const sum = base + (tx.refund ? -amt : amt);
+    if (old && !old.cancelled && (noGoal || !old.excluded) && sm.txns.includes(old)) base -= old.amount;
+    const sum = base + (tx.cancelled ? 0 : minus ? -amt : amt);
     const secured = (noGoal ? sum : Math.max(0, sum)) + sm.recTotal;
     const next = sm.tiers.find(t => t.amount > secured);
     msg = noGoal ? `저장하면 ${arch ? '그' : '이번'} 기간 지출 ${won(secured)}` : next ? `저장하면 ${shortWon(next.amount)}까지 ${won(next.amount - secured)} 남아요` : '저장하면 실적 달성 🎉';
     if (arch) msg = `지난 기간(${md(p.start)}~${md(p.end)})에 반영 · ` + msg.replace('남아요', '부족해요');
-  } else if (tx.excluded && amt) msg = '실적에 포함되지 않는 결제로 기록돼요';
+  } else if (tx.excluded && amt && !tx.cancelled) msg = '실적에 포함되지 않는 결제로 기록돼요';
+  if (tx.cancelled && amt) msg = msg ? '취소됨(0원) · ' + msg : '취소한 결제는 0원으로 계산돼요';
   $('#tx-after').textContent = msg;
 }
 function closeSheet(){ $('#sheet').innerHTML = ''; tx = null; }
@@ -656,7 +663,7 @@ function saveTx(){
   const amt = num(tx.digits);
   if (!amt){ toast('금액을 입력하세요'); return; }
   if (!tx.cardId){ toast('카드를 선택하세요'); return; }
-  const rec = {cardId:tx.cardId, amount:tx.refund ? -amt : amt, excluded:tx.excluded && !(tx.noGoal && !tx.editId),
+  const rec = {cardId:tx.cardId, amount:tx.neg && !tx.cancelled ? -amt : amt, cancelled:tx.cancelled, excluded:tx.excluded && !(tx.noGoal && !tx.editId),
     date:$('#tx-date').value || ymd(today()), memo:$('#tx-memo').value.trim()};
   const card = state.cards.find(c => c.id === tx.cardId);
   if (tx.editId){
@@ -737,7 +744,7 @@ document.addEventListener('click', e => {
       updateTx(); break;
     }
     case 'q': tx.digits = el.dataset.v === '0' ? '' : String(num(tx.digits) + +el.dataset.v); updateTx(); break;
-    case 'tog-refund': tx.refund = !tx.refund; updateTx(); break;
+    case 'tog-cancel': tx.cancelled = !tx.cancelled; updateTx(); break;
     case 'tog-excl': tx.excluded = !tx.excluded; updateTx(); break;
     case 'save-txn': saveTx(); break;
     case 'del-txn':
