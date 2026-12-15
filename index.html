@@ -66,6 +66,14 @@ input,select{font:inherit;color:var(--text)}
 .lrow.sub .v{font-weight:500}
 .paid{color:var(--ok)}
 .okc{color:var(--ok);font-weight:700}
+.cimg{display:inline-flex;align-items:center;justify-content:center;flex:none}
+.cimg img{display:block;max-width:100%;max-height:100%}
+.ihead{display:flex;align-items:center;gap:12px}
+.itext{flex:1;min-width:0}
+.lastp + .tiers{margin-top:8px}
+.itext .big{margin:0}
+.itext .big.done,.itext .small + .big{margin-top:0}
+.iprev{display:flex;justify-content:center;background:var(--fill);border-radius:12px;padding:12px}
 .mv{width:44px;height:36px;border-radius:10px;background:var(--fill);color:var(--accent);font-size:14px;flex:none}
 .mv:disabled{opacity:.3}
 .ng{color:var(--danger);font-weight:700}
@@ -160,7 +168,8 @@ input,select{font:inherit;color:var(--text)}
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:20;
   background:rgba(30,30,32,.94);color:#fff;padding:12px 16px;border-radius:14px;font-size:14px;display:flex;gap:14px;align-items:center;
   max-width:92vw;box-shadow:0 6px 20px rgba(0,0,0,.25);animation:fade .2s}
-.toast span,.toast button{white-space:nowrap}
+.toast button{white-space:nowrap}
+.toast{width:max-content}
 .toast button{color:#64d2ff;font-weight:700}
 </style>
 </head>
@@ -171,7 +180,7 @@ input,select{font:inherit;color:var(--text)}
 <script>
 'use strict';
 /* ---------- storage ---------- */
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.5';
 const KEY = 'cardTracker.v1';
 const COLORS = ['#007aff','#34c759','#ff9500','#ff2d55','#af52de','#5856d6','#00a6a6','#a2845e','#636366'];
 let state = load();
@@ -182,7 +191,10 @@ function load(){
   }catch(e){}
   return {cards:[], txns:[], settings:{title:'내 카드 실적'}};
 }
-function save(){ localStorage.setItem(KEY, JSON.stringify(state)); }
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(state)); return true; }
+  catch(e){ toast('저장 공간이 부족해 저장하지 못했어요'); return false; }
+}
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{});
 
 /* ---------- utils ---------- */
@@ -310,6 +322,42 @@ function lastLineHTML(card){
   return `<button class="lastp" data-act="detail" data-id="${card.id}" data-off="-1">
     <span class="small">지난 기간 ${md(parseD(h.start))}~${md(parseD(h.end))}</span><span class="res">${resultHTML(h)} ›</span></button>`;
 }
+/* ---------- card image ---------- */
+const hasImg = c => typeof c.image === 'string' && c.image.startsWith('data:image/');
+// square slot: landscape and portrait cards keep their ratio and text stays aligned
+const imgHTML = (c, size, r) => `<span class="cimg" style="width:${size}px;height:${size}px"><img src="${esc(c.image)}" alt="" style="border-radius:${r}px"></span>`;
+const markHTML = (c, size) => hasImg(c) ? imgHTML(c, size, 3) : `<span class="dot" style="width:12px;height:12px;border-radius:6px;background:${c.color};flex:none"></span>`;
+function loadImg(src){
+  return new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
+}
+function encodeImg(img, quarterTurn){
+  const draw = max => {
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+    const cv = document.createElement('canvas');
+    cv.width = quarterTurn ? h : w; cv.height = quarterTurn ? w : h;
+    const g = cv.getContext('2d');
+    if (quarterTurn){ g.translate(h, 0); g.rotate(Math.PI / 2); }
+    g.drawImage(img, 0, 0, w, h);
+    return cv;
+  };
+  const cv = draw(480);
+  const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+  let clear = false;
+  for (let i = 3; i < px.length; i += 4) if (px[i] < 250){ clear = true; break; }
+  if (!clear) return cv.toDataURL('image/jpeg', .85);
+  const png = cv.toDataURL('image/png'); // keep transparent corners
+  return png.length > 250000 ? draw(280).toDataURL('image/png') : png;
+}
+async function setDraftImage(src, quarterTurn){
+  const d = draft;
+  try{
+    const out = encodeImg(await loadImg(src), quarterTurn);
+    if (draft !== d || view.name !== 'edit') return;
+    collectForm(); d.image = out; render();
+  }catch(e){ toast('이미지를 불러오지 못했어요. 다른 사진을 골라 주세요'); }
+}
+
 function tileHTML(card, p, sm, tappable, arch){
   const color = card.color;
   const {used, recTotal, secured, tiers, next, top, daysLeft, rec, excluded} = sm;
@@ -322,7 +370,9 @@ function tileHTML(card, p, sm, tappable, arch){
   else if (!next) big = `<div class="big done">🎉 실적 달성 완료</div>`;
   else {
     const lbl = tiers.length > 1 && tiers[0] !== next ? `다음 구간(${shortWon(next.amount)})까지` : '실적까지';
-    big = `<div class="big">${lbl} <strong>${won(remain)}</strong> 더 쓰세요</div>`;
+    big = hasImg(card)
+      ? `<div class="small" style="margin-top:6px">${lbl}</div><div class="big"><strong>${won(remain)}</strong> 더 쓰세요</div>`
+      : `<div class="big">${lbl} <strong>${won(remain)}</strong> 더 쓰세요</div>`;
   }
   const tierLine = tiers.length > 1 ? `<div class="tiers">${tiers.map(t => t.remaining === 0
       ? `<span class="ok">${shortWon(t.amount)} 달성 ✓</span>`
@@ -338,11 +388,11 @@ function tileHTML(card, p, sm, tappable, arch){
   if (t > p.end) footR = '기간 종료';
   else if (t < p.start) footR = '예정된 기간';
   else footR = `남은 ${daysLeft}일` + (remain > 0 ? ` · 하루 약 ${fmt(Math.ceil(remain / daysLeft / 100) * 100)}원` : '');
+  const head = `<div class="thead"><span class="dot" style="background:${color}"></span><span class="nm">${esc(card.name)}</span><span class="per">${md(p.start)} ~ ${md(p.end)}</span></div>`;
   return `
   <div class="tile${tappable ? ' tap' : ''}" ${tappable ? `data-act="add" data-id="${card.id}"` : ''}>
-    <div class="thead"><span class="dot" style="background:${color}"></span><span class="nm">${esc(card.name)}</span><span class="per">${md(p.start)} ~ ${md(p.end)}</span></div>
-    ${tappable ? lastLineHTML(card) : ''}
-    ${big}${tierLine}
+    ${hasImg(card) ? `<div class="ihead">${imgHTML(card, 76, 5)}<div class="itext">${head}${big}</div></div>${tappable ? lastLineHTML(card) : ''}${tierLine}`
+      : `${head}${tappable ? lastLineHTML(card) : ''}${big}${tierLine}`}
     <div class="bar">
       <div class="clip">
         <div class="seg" style="width:${usedW}%;background:${color}"></div>
@@ -383,7 +433,7 @@ function orderHTML(){
     <div class="top"><span style="min-width:56px"></span><h2>카드 순서 변경</h2><button class="navbtn right" data-act="home" style="font-weight:700">완료</button></div>
     <div class="list">${state.cards.map((c, i) => `
       <div class="li">
-        <span class="dot" style="width:12px;height:12px;border-radius:6px;background:${c.color};flex:none"></span>
+        ${markHTML(c, 40)}
         <span class="m" style="font-weight:600">${esc(c.name)}</span>
         <button class="mv" data-act="move" data-i="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="위로">▲</button>
         <button class="mv" data-act="move" data-i="${i}" data-d="1" ${i === n-1 ? 'disabled' : ''} aria-label="아래로">▼</button>
@@ -402,7 +452,7 @@ function recordsHTML(){
     }).join('');
     const okCount = c.history.filter(h => h.achieved != null).length;
     return `<div class="sec" style="display:flex;align-items:center;gap:6px;text-transform:none">
-        <span class="dot" style="width:10px;height:10px;border-radius:5px;background:${c.color};display:inline-block"></span>
+        ${markHTML(c, 32)}
         <b style="color:var(--text);font-size:15px">${esc(c.name)}</b>${c.history.length ? `<span>· ${c.history.length}개 기간 중 ${okCount}번 달성</span>` : ''}</div>
       <div class="list">${rows || '<div class="li empty-li">첫 기간이 끝나면 여기에 기록돼요</div>'}</div>`;
   }).join('');
@@ -457,6 +507,12 @@ function editHTML(){
     <div class="sec">기본 정보</div>
     <div class="form">
       <div class="f"><label>카드 이름</label><input class="in" id="e-name" value="${esc(d.name)}" placeholder="예: 신한 Deep Dream" autocomplete="off"></div>
+      <div class="f"><label>카드 이미지 (선택)</label>
+        ${hasImg(d) ? `<div class="iprev">${imgHTML(d, 170, 10)}</div>
+        <div class="tact"><button class="btn" data-act="img-pick">사진 변경</button><button class="btn" data-act="img-rot">회전</button><button class="btn danger" data-act="img-del">이미지 삭제</button></div>`
+        : '<button class="add" data-act="img-pick">＋ 사진 선택</button>'}
+        <input type="file" id="e-file" accept="image/*" style="display:none">
+        <div class="hint">카드사 홈페이지나 앱의 카드 이미지를 저장해 쓰면 가장 깔끔해요. 실물을 찍었다면 사진 앱에서 카드 모양에 맞게 잘라 주세요.<br><b>카드번호·이름·유효기간·CVC가 보이는 사진은 올리지 마세요.</b> 이미지는 이 폰 안에만 저장되지만 백업 파일에는 포함돼요.</div></div>
       <div class="f"><label>색상</label><div class="swatches">${COLORS.map(c => `<button class="swatch${c === d.color ? ' on' : ''}" style="background:${c}" data-act="pick-color" data-c="${c}" aria-label="색상"></button>`).join('')}</div></div>
     </div>
     <div class="sec">실적 목표 구간</div>
@@ -543,7 +599,7 @@ function openTxSheet(cardId, txnId){
 }
 function updateTx(){
   const amt = num(tx.digits);
-  $('#tx-chips').innerHTML = state.cards.map(c => `<button class="chip${c.id === tx.cardId ? ' on' : ''}" data-act="chip" data-id="${c.id}"><span class="dot" style="background:${c.color}"></span>${esc(c.name)}</button>`).join('');
+  $('#tx-chips').innerHTML = state.cards.map(c => `<button class="chip${c.id === tx.cardId ? ' on' : ''}" data-act="chip" data-id="${c.id}">${markHTML(c, 32)}${esc(c.name)}</button>`).join('');
   const el = $('#tx-amt');
   el.textContent = (tx.refund && amt ? '−' : '') + won(amt);
   el.className = 'amt' + (amt === 0 ? ' zero' : tx.refund ? ' neg' : '');
@@ -615,8 +671,10 @@ function importData(file){
       const s = JSON.parse(r.result);
       if (!Array.isArray(s.cards) || !Array.isArray(s.txns)) throw 0;
       if (!confirm(`백업의 카드 ${s.cards.length}개, 내역 ${s.txns.length}건으로 현재 데이터를 덮어쓸까요?`)) return;
+      const prev = state;
       state = {cards:s.cards, txns:s.txns, settings:s.settings || {}};
-      save(); toast('백업을 불러왔어요'); go({name:'home'});
+      if (!save()){ state = prev; return; }
+      toast('백업을 불러왔어요'); go({name:'home'});
     }catch(e){ alert('올바른 백업 파일이 아니에요.'); }
   };
   r.readAsText(file);
@@ -663,6 +721,9 @@ document.addEventListener('click', e => {
       draft = JSON.parse(JSON.stringify(c)); go({name:'edit', back:{name:'detail', id, offset:0}}); break;
     }
     case 'cancel-edit': go(view.back || {name:'home'}); break;
+    case 'img-pick': $('#e-file').click(); break;
+    case 'img-rot': setDraftImage(draft.image, true); break;
+    case 'img-del': collectForm(); delete draft.image; render(); break;
     case 'pick-color': collectForm(); draft.color = el.dataset.c; render(); break;
     case 'add-tier': collectForm(); draft.tiers.push({amount:0, label:''}); render(); break;
     case 'del-tier': collectForm(); draft.tiers.splice(+el.dataset.i, 1); render(); break;
@@ -678,6 +739,7 @@ document.addEventListener('click', e => {
       if (!d.tiers.length){ toast('실적 목표 금액을 하나 이상 입력하세요'); return; }
       d.recurring = d.recurring.filter(r => r.name || r.amount).map(r => ({...r, name:r.name || '정기결제'})).sort((a,b) => a.day - b.day);
       closeAll(); // record any just-ended period with the OLD recurring list before changing it
+      const isNew = !d.id, before = [...state.cards];
       if (d.id){
         const i = state.cards.findIndex(c => c.id === d.id);
         d.history = state.cards[i].history; d.since = state.cards[i].since;
@@ -686,7 +748,11 @@ document.addEventListener('click', e => {
         d.id = uid(); d.history = []; d.since = ymd(periodOf(d, today()).start);
         state.cards.push(d);
       }
-      save(); toast('저장했어요');
+      if (!save()){ // storage full: keep the previous data and stay on this screen
+        state.cards = before; if (isNew) d.id = null;
+        toast('저장 공간이 부족해요. 카드 이미지를 삭제하고 다시 저장해 주세요'); return;
+      }
+      toast('저장했어요');
       go(view.back && view.back.name === 'detail' ? {name:'detail', id:d.id, offset:0} : {name:'home'});
       break;
     }
@@ -713,6 +779,11 @@ document.addEventListener('change', e => {
   if (e.target.id === 's-title'){ state.settings.title = e.target.value.trim() || '내 카드 실적'; save(); toast('저장했어요'); }
   if (e.target.id === 's-file' && e.target.files[0]) importData(e.target.files[0]);
   if (e.target.id === 'tx-date') updateTx();
+  if (e.target.id === 'e-file' && e.target.files[0]){
+    const url = URL.createObjectURL(e.target.files[0]);
+    e.target.value = '';
+    setDraftImage(url, false).finally(() => URL.revokeObjectURL(url));
+  }
 });
 // refresh "today"-dependent numbers when app comes back to foreground
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !tx && view.name !== 'edit') render(); });
