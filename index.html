@@ -180,7 +180,7 @@ input,select{font:inherit;color:var(--text)}
 <script>
 'use strict';
 /* ---------- storage ---------- */
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
 const KEY = 'cardTracker.v1';
 const COLORS = ['#007aff','#34c759','#ff9500','#ff2d55','#af52de','#5856d6','#00a6a6','#a2845e','#636366'];
 let state = load();
@@ -277,7 +277,7 @@ function closePeriods(card){
 }
 function closeAll(){ migrate(); state.cards.forEach(closePeriods); save(); }
 function resultHTML(h){
-  if (!h.top) return '<span class="small">목표 없음</span>';
+  if (!h.top) return `<span>${won(h.secured)} 사용</span>`;
   if (h.achieved == null) return `<span class="ng">✗ 미달성</span> <span class="small">${won(h.tiers[0] ? Math.min(...h.tiers.map(t => t.amount)) - h.secured : 0)} 부족</span>`;
   return `<span class="okc">✓ ${shortWon(h.achieved)} 달성</span>` + (h.achieved < h.top ? ` <span class="small">(${shortWon(h.top)} 미달)</span>` : '');
 }
@@ -286,11 +286,14 @@ function summary(card, p, arch){
   const s = ymd(p.start), e = ymd(p.end);
   const txns = state.txns.filter(x => x.cardId === card.id && x.date >= s && x.date <= e)
     .sort((a,b) => b.date.localeCompare(a.date) || b.created - a.created);
-  const used = txns.filter(x => !x.excluded).reduce((a,x) => a + x.amount, 0);
-  const excluded = txns.filter(x => x.excluded).reduce((a,x) => a + x.amount, 0);
-  const rec = arch ? arch.recurring.map(r => ({...r, date:parseD(r.date), paid:true})) : recurringIn(card, p);
+  // no target (0원) = spending tracker only: every payment counts, '실적 제외' has no meaning
+  const noGoal = !(arch ? arch.tiers : card.tiers).some(t => t.amount > 0);
+  const used = txns.filter(x => noGoal || !x.excluded).reduce((a,x) => a + x.amount, 0);
+  const excluded = txns.filter(x => !noGoal && x.excluded).reduce((a,x) => a + x.amount, 0);
+  const rec = (arch ? arch.recurring.map(r => ({...r, date:parseD(r.date), paid:true})) : recurringIn(card, p))
+    .map(r => noGoal ? {...r, excluded:false} : r);
   const recTotal = rec.filter(r => !r.excluded).reduce((a,r) => a + r.amount, 0);
-  const secured = Math.max(0, used) + recTotal;
+  const secured = (noGoal ? used : Math.max(0, used)) + recTotal;
   const tiers = [...(arch ? arch.tiers : card.tiers)].filter(t => t.amount > 0).sort((a,b) => a.amount - b.amount)
     .map(t => ({...t, remaining:Math.max(0, t.amount - secured)}));
   const next = tiers.find(t => t.remaining > 0) || null;
@@ -299,7 +302,7 @@ function summary(card, p, arch){
   const achieved = reached.length ? reached[reached.length-1].amount : null;
   const t = today();
   const daysLeft = t > p.end ? 0 : t < p.start ? daysBetween(p.start, p.end) + 1 : daysBetween(t, p.end) + 1;
-  return {txns, used, excluded, rec, recTotal, secured, tiers, next, top, achieved, daysLeft};
+  return {noGoal, txns, used, excluded, rec, recTotal, secured, tiers, next, top, achieved, daysLeft};
 }
 
 /* ---------- views ---------- */
@@ -360,13 +363,13 @@ async function setDraftImage(src, quarterTurn){
 
 function tileHTML(card, p, sm, tappable, arch){
   const color = card.color;
-  const {used, recTotal, secured, tiers, next, top, daysLeft, rec, excluded} = sm;
+  const {noGoal, used, recTotal, secured, tiers, next, top, daysLeft, rec, excluded} = sm;
   const scale = Math.max(top, secured, 1);
   const usedW = Math.max(0, used) / scale * 100, recW = recTotal / scale * 100;
   const remain = next ? next.remaining : 0;
   let big;
   if (arch) big = `<div class="big" style="font-size:20px">${resultHTML(arch)}</div>`;
-  else if (!tiers.length) big = `<div class="big">실적 목표를 설정하세요</div>`;
+  else if (noGoal) big = `<div class="small" style="margin-top:${hasImg(card) ? 6 : 12}px">이번 기간 지출</div><div class="big" style="margin-top:0"><strong>${won(secured)}</strong></div>`;
   else if (!next) big = `<div class="big done">🎉 실적 달성 완료</div>`;
   else {
     const lbl = tiers.length > 1 && tiers[0] !== next ? `다음 구간(${shortWon(next.amount)})까지` : '실적까지';
@@ -374,7 +377,8 @@ function tileHTML(card, p, sm, tappable, arch){
       ? `<div class="small" style="margin-top:6px">${lbl}</div><div class="big"><strong>${won(remain)}</strong> 더 쓰세요</div>`
       : `<div class="big">${lbl} <strong>${won(remain)}</strong> 더 쓰세요</div>`;
   }
-  const tierLine = tiers.length > 1 ? `<div class="tiers">${tiers.map(t => t.remaining === 0
+  const upcoming = rec.filter(r => !r.paid).reduce((a,r) => a + r.amount, 0);
+  const tierLine = noGoal ? (upcoming ? `<div class="tiers">결제 예정인 정기결제 ${won(upcoming)} 포함</div>` : '') : tiers.length > 1 ? `<div class="tiers">${tiers.map(t => t.remaining === 0
       ? `<span class="ok">${shortWon(t.amount)} 달성 ✓</span>`
       : `${shortWon(t.amount)} 구간까지 ${won(t.remaining)}`).join(' · ')}</div>` : '';
   const ticks = tiers.map((t,i) => `<div class="tick${i===tiers.length-1 && t.amount/scale > .85 ? ' last':''}" style="left:calc(${t.amount/scale*100}% - 1px)"><span>${shortWon(t.amount)}</span></div>`).join('');
@@ -404,9 +408,9 @@ function tileHTML(card, p, sm, tappable, arch){
       ${excluded ? `<div class="lrow sub"><span class="lb">실적 제외 사용 (별도)</span><span class="v">${won(excluded)}</span></div>` : ''}
       <div class="lrow"><span class="sw" style="background:${stripe}"></span><span class="lb">정기결제</span><span class="v">${won(recTotal)}</span></div>
       ${recRows}
-      <div class="lrow"><span class="sw" style="background:var(--fill);border:1px solid var(--line)"></span><span class="lb">${arch ? '부족했던 금액' : '남은 금액'}</span><span class="v">${won(remain)}</span></div>
+      ${noGoal ? '' : `<div class="lrow"><span class="sw" style="background:var(--fill);border:1px solid var(--line)"></span><span class="lb">${arch ? '부족했던 금액' : '남은 금액'}</span><span class="v">${won(remain)}</span></div>`}
     </div>
-    <div class="foot"><span>확보 ${fmt(secured)} / ${fmt(top)} (${pct}%)</span><span>${footR}</span></div>
+    <div class="foot"><span>${noGoal ? '실적 조건 없음' : `확보 ${fmt(secured)} / ${fmt(top)} (${pct}%)`}</span><span>${footR}</span></div>
     ${tappable ? `<div class="tact"><button class="btn primary" data-act="add" data-id="${card.id}">＋ 사용 입력</button><button class="btn" data-act="detail" data-id="${card.id}">내역 · 설정</button></div>` : ''}
   </div>`;
 }
@@ -447,13 +451,13 @@ function recordsHTML(){
     const rows = [...c.history].reverse().map((h, i) => {
       const s = parseD(h.start), e = parseD(h.end);
       return `<div class="li rec-li" data-act="detail" data-id="${c.id}" data-off="${-(i+1)}" style="cursor:pointer">
-        <span class="m"><b>${s.getFullYear()}. ${md(s)} ~ ${md(e)}</b><br><span class="small">확보 ${fmt(h.secured)} / 목표 ${fmt(h.top)}</span></span>
+        <span class="m"><b>${s.getFullYear()}. ${md(s)} ~ ${md(e)}</b><br><span class="small">${h.top ? `확보 ${fmt(h.secured)} / 목표 ${fmt(h.top)}` : '실적 조건 없음'}</span></span>
         <span class="res">${resultHTML(h)}</span></div>`;
     }).join('');
-    const okCount = c.history.filter(h => h.achieved != null).length;
+    const goals = c.history.filter(h => h.top), okCount = goals.filter(h => h.achieved != null).length;
     return `<div class="sec" style="display:flex;align-items:center;gap:6px;text-transform:none">
         ${markHTML(c, 32)}
-        <b style="color:var(--text);font-size:15px">${esc(c.name)}</b>${c.history.length ? `<span>· ${c.history.length}개 기간 중 ${okCount}번 달성</span>` : ''}</div>
+        <b style="color:var(--text);font-size:15px">${esc(c.name)}</b>${goals.length ? `<span>· ${goals.length}개 기간 중 ${okCount}번 달성</span>` : ''}</div>
       <div class="list">${rows || '<div class="li empty-li">첫 기간이 끝나면 여기에 기록돼요</div>'}</div>`;
   }).join('');
   return `<div class="wrap">
@@ -473,7 +477,7 @@ function detailHTML(){
   const rows = sm.txns.length ? sm.txns.map(x => `
     <div class="li" data-act="edit-txn" data-id="${x.id}" style="cursor:pointer">
       <span class="d">${md(parseD(x.date))}</span>
-      <span class="m">${esc(x.memo) || '<span class="small">메모 없음</span>'}${x.excluded ? '<span class="badge">실적 제외</span>' : ''}</span>
+      <span class="m">${esc(x.memo) || '<span class="small">메모 없음</span>'}${x.excluded && !sm.noGoal ? '<span class="badge">실적 제외</span>' : ''}</span>
       <span class="a${x.amount < 0 ? ' neg' : ''}">${x.amount < 0 ? '−' : ''}${won(Math.abs(x.amount))}</span>
     </div>`).join('') : `<div class="li empty-li">이 기간에 입력한 사용 내역이 없어요</div>`;
   return `<div class="wrap">
@@ -486,7 +490,7 @@ function detailHTML(){
     <p class="note">정기결제는 자동으로 반영되니 따로 입력하지 마세요. 내역을 누르면 수정·삭제할 수 있어요.</p>
     <div class="sec">현재 등록된 정기결제 (${card.recurring.length}건)</div>
     <div class="list">${card.recurring.length ? [...card.recurring].sort((a,b) => a.day - b.day).map(r => `
-      <div class="li"><span class="d">${r.day > 31 ? '말일' : r.day + '일'}</span><span class="m">${esc(r.name)}${r.excluded ? '<span class="badge">실적 제외</span>' : ''}</span><span class="a">${won(r.amount)}</span></div>`).join('')
+      <div class="li"><span class="d">${r.day > 31 ? '말일' : r.day + '일'}</span><span class="m">${esc(r.name)}${r.excluded && card.tiers.length ? '<span class="badge">실적 제외</span>' : ''}</span><span class="a">${won(r.amount)}</span></div>`).join('')
       : '<div class="li empty-li">등록된 정기결제가 없어요</div>'}</div>
     <button class="btn block" data-act="edit-card" data-id="${card.id}">정기결제 · 실적 설정 변경</button>
   </div>`;
@@ -518,12 +522,12 @@ function editHTML(){
     <div class="sec">실적 목표 구간</div>
     <div class="form"><div class="f">
       ${d.tiers.map((t,i) => `<div class="rowx">
-        <input class="in money t-amt" inputmode="numeric" value="${t.amount ? fmt(t.amount) : ''}" placeholder="금액 (원)" style="flex:0 0 40%">
+        <input class="in money t-amt" inputmode="numeric" value="${t.amount == null ? '' : fmt(t.amount)}" placeholder="금액 (원)" style="flex:0 0 40%">
         <input class="in t-label" value="${esc(t.label)}" placeholder="혜택 메모 (선택)">
         ${d.tiers.length > 1 ? `<button class="x" data-act="del-tier" data-i="${i}" aria-label="구간 삭제">✕</button>` : ''}
       </div>`).join('')}
       <button class="add" data-act="add-tier">＋ 구간 추가</button>
-      <div class="hint">예: 30만원 기본 혜택, 50만원 추가 혜택처럼 여러 단계를 넣을 수 있어요.</div>
+      <div class="hint">예: 30만원 기본 혜택, 50만원 추가 혜택처럼 여러 단계를 넣을 수 있어요.<br><b>실적 조건이 없는 카드는 0을 입력하세요.</b> 목표 없이 지출 내역과 합계만 관리해요.</div>
     </div></div>
     <div class="sec">실적 기간</div>
     <div class="form"><div class="f">
@@ -550,7 +554,7 @@ function collectForm(){
   const d = draft;
   d.name = $('#e-name').value.trim();
   const tAmts = [...document.querySelectorAll('.t-amt')], tLbls = [...document.querySelectorAll('.t-label')];
-  d.tiers = tAmts.map((el,i) => ({amount:num(el.value), label:tLbls[i].value.trim()}));
+  d.tiers = tAmts.map((el,i) => ({amount:/\d/.test(el.value) ? num(el.value) : null, label:tLbls[i].value.trim()}));
   if ($('#e-day')) d.period.startDay = +$('#e-day').value;
   const n = [...document.querySelectorAll('.r-name')], a = [...document.querySelectorAll('.r-amt')],
         dd = [...document.querySelectorAll('.r-day')], ex = [...document.querySelectorAll('.r-ex')];
@@ -607,19 +611,24 @@ function updateTx(){
   $('#o-excl').classList.toggle('on', tx.excluded);
   // preview remaining after this entry
   const card = state.cards.find(c => c.id === tx.cardId);
-  let msg = '';
-  if (card && amt && !tx.excluded){
+  let msg = '', sm = null, arch, p;
+  if (card){
     const dstr = $('#tx-date').value || ymd(today());
-    const arch = (card.history || []).find(h => h.start <= dstr && dstr <= h.end);
-    const p = arch ? {start:parseD(arch.start), end:parseD(arch.end)} : periodOf(card, parseD(dstr));
-    const sm = summary(card, p, arch);
+    arch = (card.history || []).find(h => h.start <= dstr && dstr <= h.end);
+    p = arch ? {start:parseD(arch.start), end:parseD(arch.end)} : periodOf(card, parseD(dstr));
+    sm = summary(card, p, arch);
+  }
+  const noGoal = tx.noGoal = !!sm && sm.noGoal;
+  $('#o-excl').style.display = noGoal ? 'none' : '';
+  if (sm && amt && (noGoal || !tx.excluded)){
     let base = sm.used;
     const old = tx.editId && state.txns.find(t => t.id === tx.editId);
-    if (old && !old.excluded && sm.txns.includes(old)) base -= old.amount;
-    const secured = Math.max(0, base + (tx.refund ? -amt : amt)) + sm.recTotal;
+    if (old && (noGoal || !old.excluded) && sm.txns.includes(old)) base -= old.amount;
+    const sum = base + (tx.refund ? -amt : amt);
+    const secured = (noGoal ? sum : Math.max(0, sum)) + sm.recTotal;
     const next = sm.tiers.find(t => t.amount > secured);
-    msg = !sm.tiers.length ? '' : next ? `저장하면 ${shortWon(next.amount)}까지 ${won(next.amount - secured)} 남아요` : '저장하면 실적 달성 🎉';
-    if (arch && msg) msg = `지난 기간(${md(p.start)}~${md(p.end)})에 반영 · ` + msg.replace('남아요', '부족해요');
+    msg = noGoal ? `저장하면 ${arch ? '그' : '이번'} 기간 지출 ${won(secured)}` : next ? `저장하면 ${shortWon(next.amount)}까지 ${won(next.amount - secured)} 남아요` : '저장하면 실적 달성 🎉';
+    if (arch) msg = `지난 기간(${md(p.start)}~${md(p.end)})에 반영 · ` + msg.replace('남아요', '부족해요');
   } else if (tx.excluded && amt) msg = '실적에 포함되지 않는 결제로 기록돼요';
   $('#tx-after').textContent = msg;
 }
@@ -628,7 +637,7 @@ function saveTx(){
   const amt = num(tx.digits);
   if (!amt){ toast('금액을 입력하세요'); return; }
   if (!tx.cardId){ toast('카드를 선택하세요'); return; }
-  const rec = {cardId:tx.cardId, amount:tx.refund ? -amt : amt, excluded:tx.excluded,
+  const rec = {cardId:tx.cardId, amount:tx.refund ? -amt : amt, excluded:tx.excluded && !(tx.noGoal && !tx.editId),
     date:$('#tx-date').value || ymd(today()), memo:$('#tx-memo').value.trim()};
   const card = state.cards.find(c => c.id === tx.cardId);
   if (tx.editId){
@@ -718,14 +727,14 @@ document.addEventListener('click', e => {
     case 'new-card': draft = newCardDraft(); go({name:'edit', back:{name:'home'}}); break;
     case 'edit-card': {
       const c = state.cards.find(c => c.id === id);
-      draft = JSON.parse(JSON.stringify(c)); go({name:'edit', back:{name:'detail', id, offset:0}}); break;
+      draft = JSON.parse(JSON.stringify(c)); if (!draft.tiers.length) draft.tiers = [{amount:0, label:''}]; go({name:'edit', back:{name:'detail', id, offset:0}}); break;
     }
     case 'cancel-edit': go(view.back || {name:'home'}); break;
     case 'img-pick': $('#e-file').click(); break;
     case 'img-rot': setDraftImage(draft.image, true); break;
     case 'img-del': collectForm(); delete draft.image; render(); break;
     case 'pick-color': collectForm(); draft.color = el.dataset.c; render(); break;
-    case 'add-tier': collectForm(); draft.tiers.push({amount:0, label:''}); render(); break;
+    case 'add-tier': collectForm(); draft.tiers.push({amount:null, label:''}); render(); break;
     case 'del-tier': collectForm(); draft.tiers.splice(+el.dataset.i, 1); render(); break;
     case 'ptype': collectForm(); draft.period.type = el.dataset.t; if (el.dataset.t === 'custom' && draft.period.startDay === 1) draft.period.startDay = 15; render(); break;
     case 'add-rec': collectForm(); draft.recurring.push({id:uid(), name:'', amount:0, day:1, excluded:false}); render();
@@ -735,8 +744,8 @@ document.addEventListener('click', e => {
       collectForm();
       const d = draft;
       if (!d.name){ toast('카드 이름을 입력하세요'); $('#e-name').focus(); return; }
-      d.tiers = d.tiers.filter(t => t.amount > 0).sort((a,b) => a.amount - b.amount);
-      if (!d.tiers.length){ toast('실적 목표 금액을 하나 이상 입력하세요'); return; }
+      if (d.tiers.every(t => t.amount == null)){ toast('실적 목표 금액을 입력하세요. 실적 조건이 없으면 0을 넣으세요'); return; }
+      d.tiers = d.tiers.filter(t => t.amount > 0).sort((a,b) => a.amount - b.amount); // only 0 → [] = no target
       d.recurring = d.recurring.filter(r => r.name || r.amount).map(r => ({...r, name:r.name || '정기결제'})).sort((a,b) => a.day - b.day);
       closeAll(); // record any just-ended period with the OLD recurring list before changing it
       const isNew = !d.id, before = [...state.cards];
@@ -773,7 +782,7 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('focusout', e => {
-  if (e.target.classList && e.target.classList.contains('money')){ const v = num(e.target.value); e.target.value = v ? fmt(v) : ''; }
+  if (e.target.classList && e.target.classList.contains('money')){ const v = num(e.target.value); e.target.value = v || (e.target.classList.contains('t-amt') && /\d/.test(e.target.value)) ? fmt(v) : ''; }
 });
 document.addEventListener('change', e => {
   if (e.target.id === 's-title'){ state.settings.title = e.target.value.trim() || '내 카드 실적'; save(); toast('저장했어요'); }
